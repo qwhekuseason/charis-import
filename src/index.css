@@ -3520,3 +3520,73 @@ h2.co-label { font-weight: 700 !important; }
 .tr-search-card .btn-primary:hover:not(:disabled), .ac-signedout .btn-primary:hover:not(:disabled), .page-hero .btn-primary:hover:not(:disabled) {
   background: var(--gold-bright) !important; }
 .tr-search-card .btn-primary svg, .ac-signedout .btn-primary svg, .page-hero .btn-primary svg { color: var(--ink); }
+
+/* ══════════════════════════════════════════════════════════
+   Admin refresh — same gold-and-ink language as the shop:
+   serif titles, soft cream cards, pill tabs and controls.
+   ══════════════════════════════════════════════════════════ */
+.adm .adm-head h1 { font-family: var(--font-serif); font-weight: 600; font-size: clamp(1.9rem, 4vw, 2.5rem); letter-spacing: -0.01em; }
+.adm .adm-head h1 em { font-style: italic; font-weight: 500; color: var(--gold-text); }
+.adm .adm-head .btn { border-radius: 999px; }
+
+/* Quick-action numbers */
+.adm .adm-stats > * { border-radius: 20px; padding: 16px 18px; gap: 4px; }
+.adm .adm-stats strong { font-family: var(--font-serif); font-size: 1.7rem; font-weight: 600; line-height: 1.1; font-variant-numeric: tabular-nums; }
+.adm .adm-stats .needs-action { border-color: rgba(184, 145, 58, 0.45); background: var(--gold-wash); }
+.adm .adm-stats .needs-action strong { color: var(--gold-text); }
+.adm .adm-stats .needs-action::after { background: var(--gold); box-shadow: 0 0 0 4px rgba(184, 145, 58, 0.2); }
+.adm .adm-stats button:hover { border-color: var(--gold); box-shadow: 0 12px 26px -20px rgba(23, 20, 15, 0.5); }
+.adm .adm-stats button:focus-visible { outline: none; box-shadow: 0 0 0 3px rgba(184, 145, 58, 0.45); }
+
+/* Section tabs: one pill bar */
+.adm .adm-tabs { gap: 2px; padding: 5px; margin-bottom: 22px; border: 0; border-radius: 999px; background: #efe9de; }
+.adm .adm-tabs button { margin: 0; padding: 9px 16px; border: 0; border-radius: 999px; font-weight: 700; font-size: 0.86rem; color: var(--text-secondary); }
+.adm .adm-tabs button:hover:not(.active) { background: rgba(255, 255, 255, 0.6); color: var(--ink); }
+.adm .adm-tabs button.active { background: var(--ink); color: var(--gold-bright); box-shadow: 0 6px 14px -8px rgba(23, 20, 15, 0.6); }
+.adm .adm-tabs button:focus-visible { outline: none; box-shadow: 0 0 0 3px rgba(184, 145, 58, 0.45); }
+.adm .adm-tabs .adm-count { background: rgba(23, 20, 15, 0.08); color: inherit; }
+.adm .adm-tabs button.active .adm-count { background: rgba(212, 175, 90, 0.2); }
+
+/* Lists, tables, filters, cards */
+.adm .adm-search { border-radius: 999px; padding: 0 16px; border-color: var(--border-light); }
+.adm .adm-search:focus-within { border-color: var(--gold); box-shadow: 0 0 0 3px rgba(184, 145, 58, 0.18); }
+.adm .adm-toolbar .btn, .adm .adm-panel .btn-sm { border-radius: 999px; }
+.adm .adm-select { border-radius: 999px; }
+.adm .adm-view { border-radius: 999px; }
+.adm .adm-view.is-active { background: var(--ink); border-color: var(--ink); color: var(--gold-bright); }
+.adm .adm-view.is-active span { background: rgba(212, 175, 90, 0.2); color: var(--gold-bright); }
+.adm .adm-view.is-urgent span { background: var(--gold); color: var(--ink); }
+.adm .adm-card { border-radius: 20px; }
+.adm .adm-table-wrap { border-radius: 20px; }
+.adm .adm-table th { background: #f7f3ec; letter-spacing: 0.06em; }
+.adm .adm-table tbody tr { transition: background 0.15s ease; }
+.adm .adm-table tbody tr:hover { background: #fcfaf6; }
+.adm .adm-product-thumb { border-radius: 12px; }
+
+/* Pop-up forms */
+.adm-modal-footer { background: #fbf9f5; }
+.adm-modal-footer .btn { border-radius: 999px; }
+.adm-modal.modal-panel { border-radius: 26px; background: #fbf9f5; }
+.adm-modal .modal-title { font-family: var(--font-serif); font-weight: 600; font-size: 1.45rem; }
+.adm-modal .modal-close { border-radius: 50%; background: #fff; border: 1px solid var(--border-light); }
+.modal-backdrop:has(.adm-modal) { background: rgba(14, 12, 9, 0.55); backdrop-filter: blur(4px); -webkit-backdrop-filter: blur(4px); }
+@media (max-width: 600px) {
+  .adm .adm-stats strong { font-size: 1.3rem; overflow-wrap: anywhere; }
+  .adm .adm-stats > * { padding: 14px; }
+}
+
+/* ---- Pop-ups (sign in, request an item, invite a friend, terms…): same look as the rest ---- */
+.modal-backdrop { background: rgba(14, 12, 9, 0.55); backdrop-filter: blur(4px); -webkit-backdrop-filter: blur(4px); }
+.modal-panel { border-radius: 26px; background: #fbf9f5; box-shadow: 0 30px 70px -20px rgba(14, 12, 9, 0.55); }
+.modal-header { border-bottom: 0; padding-bottom: 8px; }
+.modal-title { font-family: var(--font-serif); font-weight: 600; font-size: 1.6rem; letter-spacing: -0.01em; color: var(--ink); }
+.modal-close { border-radius: 50%; background: #fff; border: 1px solid var(--border-light); }
+.modal-close:hover { border-color: var(--ink); }
+.modal-close:focus-visible { outline: none; box-shadow: 0 0 0 3px rgba(184, 145, 58, 0.45); }
+.modal-panel .btn { border-radius: 999px; }
+.modal-panel .form-input, .modal-panel input:not([type="checkbox"]):not([type="radio"]), .modal-panel textarea, .modal-panel select { border-radius: 14px; }
+
+/* Empty search: serif heading in a soft panel */
+.shop-empty { border-radius: 24px; }
+.shop-empty h2, .shop-empty h3 { font-family: var(--font-serif); font-weight: 600; font-size: 1.5rem; }
+.pcard-skeleton { border-radius: 20px; }

@@ -1,0 +1,28 @@
+/* Confirmation dialog — cream card on a dimmed ink backdrop. */
+.cf-overlay { position: fixed; inset: 0; z-index: 4000; display: grid; place-items: center; padding: 20px;
+  background: rgba(14, 12, 9, 0.55); backdrop-filter: blur(4px); -webkit-backdrop-filter: blur(4px); animation: cfFade 0.15s ease-out; }
+.cf-box { width: min(420px, 100%); padding: 24px 24px 20px; border-radius: 24px; background: #fbf9f5; color: var(--ink);
+  box-shadow: 0 30px 70px -20px rgba(14, 12, 9, 0.55); animation: cfPop 0.2s cubic-bezier(0.2, 0.8, 0.2, 1); }
+.cf-icon { display: inline-flex; align-items: center; justify-content: center; width: 42px; height: 42px; margin-bottom: 12px; border-radius: 50%;
+  background: var(--gold-wash); color: var(--gold-text); }
+.cf-box.is-danger .cf-icon { background: #fdecea; color: #b42318; }
+.cf-box h2 { margin: 0 0 6px; font-family: var(--font-serif); font-size: 1.35rem; font-weight: 600; line-height: 1.25; overflow-wrap: anywhere; }
+.cf-box p { margin: 0; font-size: 0.92rem; line-height: 1.55; color: var(--text-secondary); }
+.cf-actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 22px; }
+.cf-btn { min-height: 42px; padding: 0 20px; border-radius: 999px; font-size: 0.9rem; font-weight: 700; transition: background 0.15s ease, border-color 0.15s ease; }
+.cf-btn:focus-visible { outline: none; box-shadow: 0 0 0 3px rgba(184, 145, 58, 0.45); }
+.cf-cancel { background: #fff; border: 1px solid var(--border-medium, #d9d2c3); color: var(--ink); }
+.cf-cancel:hover { border-color: var(--ink); }
+.cf-primary { background: var(--ink); color: var(--gold-bright); border: 1px solid var(--ink); }
+.cf-primary:hover { background: #000; }
+.cf-danger { background: #b42318; color: #fff; border: 1px solid #b42318; }
+.cf-danger:hover { background: #912018; }
+.cf-danger:focus-visible { box-shadow: 0 0 0 3px rgba(180, 35, 24, 0.35); }
+@keyframes cfFade { from { opacity: 0; } to { opacity: 1; } }
+@keyframes cfPop { from { opacity: 0; transform: translateY(8px) scale(0.98); } to { opacity: 1; transform: none; } }
+@media (max-width: 480px) {
+  .cf-overlay { align-items: end; padding: 12px; }
+  .cf-actions { flex-direction: column-reverse; }
+  .cf-btn { width: 100%; min-height: 46px; }
+}
+@media (prefers-reduced-motion: reduce) { .cf-overlay, .cf-box { animation: none; } }

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { useStore } from '../context/StoreContext';
 import { optionsLabel, splitChoices } from '../utils/options';
 import * as admin from '../services/adminApi';
@@ -6,6 +6,9 @@ import { checkServerHealth } from '../services/api';
 import { sizedImage } from '../utils/images';
 import { X, Plus, Trash2, RefreshCw, Search, Upload, MessageCircle, ArrowLeft, ArrowRight, Phone, Check, AlertTriangle, Copy, Link2, ExternalLink } from 'lucide-react';
 import { SmartImage } from '../components/SmartImage';
+import { ConfirmProvider, useConfirm } from '../components/ConfirmDialog';
+// Charts load only when the Overview tab opens.
+const SalesOverview = lazy(() => import('../components/SalesOverview'));
 
 // ---------------------------------------------------------------------------
 // Labels shown to the admin (database values → plain words)
@@ -183,6 +186,7 @@ const nextStep = (o) => {
 
 const OrdersTab = ({ orders, setOrders, view, setView, searchRequest }) => {
   const { showToast } = useStore();
+  const confirm = useConfirm();
   const [query, setQuery] = useState(searchRequest?.text || '');
   useEffect(() => { if (searchRequest) setQuery(searchRequest.text); }, [searchRequest]);
   const [saving, setSaving] = useState(null);
@@ -197,8 +201,8 @@ const OrdersTab = ({ orders, setOrders, view, setView, searchRequest }) => {
 
   const update = async (order, changes) => {
     // These can't be quietly undone: the customer is emailed and any store credit is returned.
-    if (changes.orderStatus === 'CANCELLED' && !window.confirm(`Cancel order ${order.orderCode}? The customer will be told and any store credit they used is returned.`)) return;
-    if (changes.paymentStatus === 'REFUNDED' && !window.confirm(`Mark order ${order.orderCode} as refunded?`)) return;
+    if (changes.orderStatus === 'CANCELLED' && !(await confirm({ title: `Cancel order ${order.orderCode}?`, body: `${order.customerName || 'The customer'} will be told, and any store credit they used is returned.`, confirmLabel: 'Cancel order', cancelLabel: 'Keep order', tone: 'danger' }))) return;
+    if (changes.paymentStatus === 'REFUNDED' && !(await confirm({ title: `Mark order ${order.orderCode} as refunded?`, body: 'Only do this once the money has been sent back to the customer.', confirmLabel: 'Mark as refunded', cancelLabel: 'Not yet' }))) return;
     setSaving(order.id);
     try {
       const { data: updated, emailed } = await admin.setOrderStatus(order.id, changes);
@@ -489,6 +493,7 @@ const PricingRules = ({ pricing, currencies, onSaved }) => {
 
 const ProductsTab = ({ products, setProducts, categories, onCatalogChange }) => {
   const { showToast } = useStore();
+  const confirm = useConfirm();
   const [query, setQuery] = useState('');
   const [category, setCategory] = useState('all');
   const [stock, setStock] = useState('all');
@@ -528,7 +533,7 @@ const ProductsTab = ({ products, setProducts, categories, onCatalogChange }) => 
   const fallbackCategory = category !== 'all' ? category : categories[0]?.name || '';
   const openDraft = (d) => open(draftToForm(d, fallbackCategory));
   const discardDraft = async (d) => {
-    if (!window.confirm(`Delete the draft "${d.name || d.sourceSite}"? It hasn't been added to the shop.`)) return;
+    if (!(await confirm({ title: `Delete the draft "${d.name || d.sourceSite}"?`, body: "It hasn't been added to the shop, so shoppers won't notice.", confirmLabel: 'Delete draft', cancelLabel: 'Keep it', tone: 'danger' }))) return;
     try {
       await admin.removeDraft(d.id);
       setDrafts((prev) => prev.filter((x) => x.id !== d.id));
@@ -554,9 +559,9 @@ const ProductsTab = ({ products, setProducts, categories, onCatalogChange }) => 
   const openDuplicate = (p) => open({ ...productToForm(p), id: null, name: `${p.name} (copy)` });
 
   const isDirty = editing && JSON.stringify(editing) !== original;
-  const closeEditor = () => {
+  const closeEditor = async () => {
     if (saving) return;
-    if (isDirty && !window.confirm('Close without saving? Your changes will be lost.')) return;
+    if (isDirty && !(await confirm({ title: 'Close without saving?', body: 'Your changes will be lost.', confirmLabel: 'Close without saving', cancelLabel: 'Keep editing', tone: 'danger' }))) return;
     setEditing(null);
   };
   const setField = (key, value) => {
@@ -682,7 +687,7 @@ const ProductsTab = ({ products, setProducts, categories, onCatalogChange }) => 
   };
 
   const remove = async (p) => {
-    if (!window.confirm(`Delete "${p.name}" from the shop? This can't be undone.`)) return;
+    if (!(await confirm({ title: `Delete "${p.name}"?`, body: "It's removed from the shop straight away. This can't be undone.", confirmLabel: 'Delete product', cancelLabel: 'Keep it', tone: 'danger' }))) return;
     try {
       await admin.removeProduct(p.id);
       setProducts((prev) => prev.filter((x) => x.id !== p.id));
@@ -1056,13 +1061,14 @@ const ProductsTab = ({ products, setProducts, categories, onCatalogChange }) => 
 // ---------------------------------------------------------------------------
 // Editor state for an admin popup form, with a warning before unsaved changes are thrown away.
 const useEditor = () => {
+  const confirm = useConfirm();
   const [form, setForm] = useState(null);
   const [original, setOriginal] = useState('');
   const [errors, setErrors] = useState({});
   const open = (value) => { setForm(value); setOriginal(JSON.stringify(value)); setErrors({}); };
   const dirty = form !== null && JSON.stringify(form) !== original;
-  const close = (force = false) => {
-    if (!force && dirty && !window.confirm('Close without saving? Your changes will be lost.')) return;
+  const close = async (force = false) => {
+    if (!force && dirty && !(await confirm({ title: 'Close without saving?', body: 'Your changes will be lost.', confirmLabel: 'Close without saving', cancelLabel: 'Keep editing', tone: 'danger' }))) return;
     setForm(null);
   };
   const set = (key, value) => {
@@ -1077,6 +1083,7 @@ const DirtyNote = ({ dirty, busy }) => <span className="adm-footer-note">{busy |
 
 const CategoriesTab = ({ categories, products, onCatalogChange }) => {
   const { showToast } = useStore();
+  const confirm = useConfirm();
   const ed = useEditor();
   const [saving, setSaving] = useState(false);
   const [uploading, setUploading] = useState(false);
@@ -1107,7 +1114,7 @@ const CategoriesTab = ({ categories, products, onCatalogChange }) => {
   };
 
   const remove = async (c) => {
-    if (!window.confirm(`Delete the "${c.name}" category?`)) return;
+    if (!(await confirm({ title: `Delete the "${c.name}" category?`, body: 'Its tile disappears from the shop. Products keep their details.', confirmLabel: 'Delete category', cancelLabel: 'Keep it', tone: 'danger' }))) return;
     try {
       await admin.removeCategory(c.id);
       showToast(`"${c.name}" deleted`, 'info');
@@ -1213,6 +1220,7 @@ const randomCode = () => `CHARI${Array.from(crypto.getRandomValues(new Uint8Arra
 
 const PromoTab = ({ discounts, setDiscounts }) => {
   const { showToast } = useStore();
+  const confirm = useConfirm();
   const blank = { code: '', description: '', type: 'PERCENTAGE', value: '', minOrderAmount: '', maxDiscount: '', usageLimit: '', expiresAt: '' };
   const ed = useEditor();
   const [saving, setSaving] = useState(false);
@@ -1292,7 +1300,7 @@ const PromoTab = ({ discounts, setDiscounts }) => {
   };
 
   const remove = async (d) => {
-    if (!window.confirm(`Delete promo code ${d.code}?${d.usedCount ? ` It has been used ${d.usedCount} time${d.usedCount === 1 ? '' : 's'}.` : ''}`)) return;
+    if (!(await confirm({ title: `Delete promo code ${d.code}?`, body: `${d.usedCount ? `It has been used ${d.usedCount} time${d.usedCount === 1 ? '' : 's'}. ` : ''}Customers won't be able to use it any more.`, confirmLabel: 'Delete code', cancelLabel: 'Keep it', tone: 'danger' }))) return;
     try {
       await admin.removeDiscount(d.id);
       setDiscounts((prev) => prev.filter((x) => x.id !== d.id));
@@ -1446,6 +1454,7 @@ const daysUntil = (value) => (value ? Math.round((new Date(`${value}T12:00:00`) 
 
 const ShipmentsTab = ({ batches, setBatches }) => {
   const { showToast, refreshBatches } = useStore();
+  const confirm = useConfirm();
   const ed = useEditor();
   const [saving, setSaving] = useState(false);
 
@@ -1519,7 +1528,7 @@ const ShipmentsTab = ({ batches, setBatches }) => {
   };
 
   const remove = async (b) => {
-    if (!window.confirm(`Delete shipment ${b.batchNumber}?`)) return;
+    if (!(await confirm({ title: `Delete shipment ${b.batchNumber}?`, body: 'Its tracking updates disappear for customers. This can\'t be undone.', confirmLabel: 'Delete shipment', cancelLabel: 'Keep it', tone: 'danger' }))) return;
     try {
       await admin.removeBatch(b.id);
       setBatches((prev) => prev.filter((x) => x.id !== b.id));
@@ -1927,6 +1936,7 @@ const dateTime = (d) => new Date(d).toLocaleString('en-GB', { day: 'numeric', mo
 
 const DealsTab = ({ products, onCatalogChange }) => {
   const { showToast } = useStore();
+  const confirm = useConfirm();
   const ed = useEditor();
   const [saving, setSaving] = useState(false);
   const normalPrice = (p) => p.listPrice ?? p.price;
@@ -1996,7 +2006,7 @@ const DealsTab = ({ products, onCatalogChange }) => {
   };
 
   const stop = async (p) => {
-    if (!window.confirm(`End the deal on "${p.name}" now? The normal price (${money(normalPrice(p))}) comes back.`)) return;
+    if (!(await confirm({ title: `End the deal on "${p.name}" now?`, body: `The normal price (${money(normalPrice(p))}) comes back straight away.`, confirmLabel: 'End deal', cancelLabel: 'Keep the deal' }))) return;
     try {
       await admin.endDeal(p.id);
       showToast(`Deal on "${p.name}" ended`, 'info');
@@ -2663,6 +2673,7 @@ const SettingsTab = () => {
 // Page
 // ---------------------------------------------------------------------------
 const TABS = [
+  ['overview', 'Overview'],
   ['orders', 'Orders'],
   ['products', 'Products'],
   ['deals', 'Deals'],
@@ -2678,7 +2689,7 @@ const TABS = [
 export const AdminPage = () => {
   const { user, openAuth, navigate, showToast, refreshProducts } = useStore();
   const [tab, setTabState] = useState(() => {
-    try { return sessionStorage.getItem('chari_admin_tab') || 'orders'; } catch { return 'orders'; }
+    try { return sessionStorage.getItem('chari_admin_tab') || 'overview'; } catch { return 'overview'; }
   });
   const [orderView, setOrderView] = useState('all');
   const [failed, setFailed] = useState([]);
@@ -2772,11 +2783,12 @@ export const AdminPage = () => {
   const counts = { orders: orders.length, products: products.length, deals: products.filter((p) => p.onDeal).length, categories: categories.length, promos: discounts.length, shipments: batches.length, messages: stats.newMessages, customers: customers.length };
 
   return (
+    <ConfirmProvider>
     <div className="section adm">
       <div className="container">
         <div className="adm-head">
           <div>
-            <h1>Admin</h1>
+            <h1>Admin <em>dashboard</em></h1>
             <p className="adm-muted">Signed in as {user.name}</p>
           </div>
           <div className="adm-inline">
@@ -2822,6 +2834,11 @@ export const AdminPage = () => {
           </div>
         ) : (
           <div className="adm-panel">
+            {tab === 'overview' && (
+              <Suspense fallback={<div className="adm-card adm-skeleton" aria-label="Loading overview"><span /><span /><span /></div>}>
+                <SalesOverview orders={orders} onOpenOrders={openOrders} />
+              </Suspense>
+            )}
             {tab === 'orders' && <OrdersTab orders={orders} setOrders={setOrders} view={orderView} setView={setOrderView} searchRequest={orderSearch} />}
             {tab === 'products' && <ProductsTab products={products} setProducts={setProducts} categories={categories} onCatalogChange={onCatalogChange} />}
             {tab === 'categories' && <CategoriesTab categories={categories} products={products} onCatalogChange={onCatalogChange} />}
@@ -2836,5 +2853,6 @@ export const AdminPage = () => {
         )}
       </div>
     </div>
+    </ConfirmProvider>
   );
 };
