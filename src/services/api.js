@@ -2,21 +2,35 @@
 
 const API_BASE = import.meta.env.VITE_API_URL || '/api';
 
-// Auth Token Helpers
+// Signing in: the server keeps the login in a secure cookie that this page's JavaScript can't
+// read, so no script on the page (ours or a third party's) can copy it. The page only keeps a
+// harmless "signed in" note, to know whether to ask the server who is signed in.
+const LEGACY_TOKEN_KEY = 'charis_jwt_token'; // logins from before the cookie; moved over on next visit
+const SIGNED_IN_KEY = 'charis_signed_in';
+
+// Only an old login still kept by the page (sent once, so the server can move it into the cookie).
 export const getAuthToken = () => {
-  return localStorage.getItem('charis_jwt_token');
+  try { return localStorage.getItem(LEGACY_TOKEN_KEY); } catch { return null; }
+};
+const isMarkedSignedIn = () => {
+  try { return localStorage.getItem(SIGNED_IN_KEY) === '1' || Boolean(getAuthToken()); } catch { return false; }
 };
 
-export const setAuthToken = (token) => {
-  if (token) {
-    localStorage.setItem('charis_jwt_token', token);
-  } else {
-    localStorage.removeItem('charis_jwt_token');
-  }
+// Called after a successful sign-in / sign-up / password change: the cookie is already set.
+export const setAuthToken = () => {
+  try {
+    localStorage.setItem(SIGNED_IN_KEY, '1');
+    localStorage.removeItem(LEGACY_TOKEN_KEY);
+  } catch { /* private mode */ }
 };
 
+// Sign out on this device: forget the note and ask the server to clear the cookie.
 export const removeAuthToken = () => {
-  localStorage.removeItem('charis_jwt_token');
+  try {
+    localStorage.removeItem(LEGACY_TOKEN_KEY);
+    localStorage.removeItem(SIGNED_IN_KEY);
+  } catch { /* private mode */ }
+  fetch(`${API_BASE}/auth/logout`, { method: 'POST', credentials: 'same-origin' }).catch(() => {});
 };
 
 // A sleeping or crashed server can answer with an HTML error page — read that as "no data"
@@ -55,9 +69,7 @@ export async function registerUser(userData) {
   if (!res.ok) {
     throw new Error(data.error || 'Failed to register account');
   }
-  if (data.token) {
-    setAuthToken(data.token);
-  }
+  setAuthToken();
   return data;
 }
 
@@ -74,9 +86,7 @@ export async function loginUser(email, password) {
   if (!res.ok) {
     throw new Error(data.error || 'Invalid email or password');
   }
-  if (data.token) {
-    setAuthToken(data.token);
-  }
+  setAuthToken();
   return data;
 }
 
@@ -84,18 +94,18 @@ export async function loginUser(email, password) {
  * Get current logged in user profile with orders
  */
 export async function getCurrentUser() {
-  const token = getAuthToken();
-  if (!token) return null;
+  if (!isMarkedSignedIn()) return null;
 
   try {
     const res = await fetch(`${API_BASE}/auth/me`, {
       headers: getAuthHeaders(),
     });
     if (!res.ok) {
-      removeAuthToken();
+      if (res.status === 401) removeAuthToken();
       return null;
     }
     const data = await readJson(res);
+    if (data.user) setAuthToken();
     return data.user;
   } catch (error) {
     console.warn('Failed to fetch authenticated user:', error);
@@ -233,8 +243,8 @@ export async function changePassword(currentPassword, newPassword) {
   });
   const data = await readJson(res);
   if (!res.ok) throw new Error(data.error || 'Could not change the password.');
-  // Other devices are signed out; keep this one signed in with the fresh token.
-  if (data.token) setAuthToken(data.token);
+  // Other devices are signed out; this one got a fresh login cookie.
+  setAuthToken();
   return data;
 }
 
@@ -273,7 +283,7 @@ export async function resetPassword(token, password) {
   }
   const data = await readJson(res);
   if (!res.ok) throw Object.assign(new Error(data.error || 'Could not reset the password.'), { expired: Boolean(data.expired) });
-  if (data.token) setAuthToken(data.token);
+  setAuthToken();
   return data;
 }
 
