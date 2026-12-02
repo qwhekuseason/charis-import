@@ -169,6 +169,34 @@ const rateLimit = ({ windowMs, max, message }) => {
   };
 };
 
+// Sign-in guessing: wrong passwords are counted per connection AND per account, with a growing
+// pause after each miss. A correct password clears the connection's count.
+const LOGIN_WINDOW_MS = 15 * 60 * 1000;
+const MAX_FAILS_PER_IP = 5;
+const MAX_FAILS_PER_ACCOUNT = 10; // higher, so a stranger can't easily lock a real customer out
+const loginFails = new Map(); // key → { count, resetAt }
+setInterval(() => {
+  const now = Date.now();
+  for (const [key, entry] of loginFails) if (entry.resetAt <= now) loginFails.delete(key);
+}, LOGIN_WINDOW_MS).unref();
+const failsFor = (key) => {
+  const entry = loginFails.get(key);
+  return entry && entry.resetAt > Date.now() ? entry : null;
+};
+const noteLoginFail = (key) => {
+  const entry = failsFor(key) || { count: 0, resetAt: Date.now() + LOGIN_WINDOW_MS };
+  entry.count += 1;
+  loginFails.set(key, entry);
+  return entry.count;
+};
+const loginLockedFor = (ip, email) => {
+  const byIp = failsFor(`ip:${ip}`);
+  const byAccount = email ? failsFor(`acct:${email}`) : null;
+  const locked = [byIp && byIp.count >= MAX_FAILS_PER_IP && byIp, byAccount && byAccount.count >= MAX_FAILS_PER_ACCOUNT && byAccount].filter(Boolean);
+  return locked.length ? Math.max(...locked.map((e) => e.resetAt)) - Date.now() : 0;
+};
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
 const authLimiter = rateLimit({ windowMs: 15 * 60 * 1000, max: 10, message: 'Too many attempts. Please wait 15 minutes and try again.' });
 const inquiryLimiter = rateLimit({ windowMs: 15 * 60 * 1000, max: 8, message: 'Too many messages sent. Please wait a few minutes or chat with us on WhatsApp.' });
 const trackLimiter = rateLimit({ windowMs: 15 * 60 * 1000, max: 30, message: 'Too many tracking lookups. Please wait a few minutes and try again.' });
@@ -206,8 +234,32 @@ app.use((req, res, next) => {
   next();
 });
 
+// Which websites may call this API from a browser: the shop itself (and its SITE_URL), plus any
+// extra addresses in ALLOWED_ORIGINS (comma-separated). Local development addresses only off Render.
+const isProduction = process.env.NODE_ENV === 'production' || Boolean(process.env.RENDER);
+const ALLOWED_ORIGINS = new Set([
+  'https://charis-import.onrender.com',
+  process.env.SITE_URL,
+  ...String(process.env.ALLOWED_ORIGINS || '').split(','),
+  ...(isProduction ? [] : ['http://localhost:3000', 'http://localhost:5000', 'http://localhost:5173', 'http://127.0.0.1:5000']),
+].map((o) => String(o || '').trim().replace(/\/$/, '')).filter(Boolean));
+const sameSite = (req, origin) => {
+  try { return new URL(origin).host === req.get('host'); } catch { return false; }
+};
+const originAllowed = (req, origin) => !origin || ALLOWED_ORIGINS.has(origin) || sameSite(req, origin);
+
+// Changes (anything but reading) from another website are refused, even before the login check.
+app.use((req, res, next) => {
+  if (['GET', 'HEAD', 'OPTIONS'].includes(req.method)) return next();
+  const origin = req.get('origin');
+  if (origin && !originAllowed(req, origin)) {
+    return res.status(403).json({ success: false, error: 'Requests from other websites are not allowed.' });
+  }
+  next();
+});
+
 // Middleware
-app.use(cors());
+app.use((req, res, next) => cors({ origin: (origin, cb) => cb(null, originAllowed(req, origin)) })(req, res, next));
 app.use(express.json({ limit: '200kb' }));
 // Uploaded files are only ever shown as pictures: browsers must not guess another type or run anything in them.
 app.use('/uploads', express.static(uploadsDir, {
@@ -233,19 +285,42 @@ const signToken = (user) => jwt.sign(
   JWT_SECRET,
   { expiresIn: '30d' }
 );
+// The login lives in a cookie the page's JavaScript can't read (httpOnly), only sent to this
+// site (SameSite=Strict) and only over HTTPS on the live site. Older logins sent as a
+// "Bearer" header still work and are moved into the cookie (see /api/auth/me).
+const SESSION_COOKIE = 'chari_session';
+const SESSION_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
+const cookieFlags = (req) => `Path=/api; HttpOnly; SameSite=Strict${req.secure || isProduction ? '; Secure' : ''}`;
+const setSessionCookie = (req, res, user) => {
+  res.append('Set-Cookie', `${SESSION_COOKIE}=${signToken(user)}; Max-Age=${SESSION_MAX_AGE_MS / 1000}; ${cookieFlags(req)}`);
+};
+const clearSessionCookie = (req, res) => {
+  res.append('Set-Cookie', `${SESSION_COOKIE}=; Max-Age=0; ${cookieFlags(req)}`);
+};
+const readCookie = (req, name) => {
+  const pair = String(req.headers.cookie || '').split(';').map((c) => c.trim()).find((c) => c.startsWith(`${name}=`));
+  return pair ? decodeURIComponent(pair.slice(name.length + 1)) : '';
+};
+// Cookie first; the old "Authorization: Bearer" header is still accepted.
+const tokenFrom = (req) => {
+  const cookie = readCookie(req, SESSION_COOKIE);
+  if (cookie) return { token: cookie, via: 'cookie' };
+  const header = req.headers.authorization;
+  if (header && header.startsWith('Bearer ')) return { token: header.slice(7), via: 'header' };
+  return { token: '', via: null };
+};
 const tokenStillValid = (decoded, user) => (decoded.v || 0) === (user.tokenVersion || 0);
 // Compared against when an email has no account, so sign-in takes the same time either way.
 const DUMMY_PASSWORD_HASH = bcrypt.hashSync('not-a-real-password-just-for-timing', 10);
 
 const authenticateUser = async (req, res, next) => {
   try {
-    const authHeader = req.headers.authorization;
-    if (!authHeader || !authHeader.startsWith('Bearer ')) {
-      return res.status(401).json({ success: false, error: 'Authentication required. No token provided.' });
+    const { token, via } = tokenFrom(req);
+    if (!token) {
+      return res.status(401).json({ success: false, error: 'Please sign in.' });
     }
-
-    const token = authHeader.split(' ')[1];
     const decoded = jwt.verify(token, JWT_SECRET, { algorithms: ['HS256'] });
+    req.authVia = via;
 
     const user = await prisma.user.findUnique({
       where: { id: decoded.id },
@@ -278,9 +353,8 @@ const authenticateUser = async (req, res, next) => {
 
 const optionalAuth = async (req, res, next) => {
   try {
-    const authHeader = req.headers.authorization;
-    if (authHeader && authHeader.startsWith('Bearer ')) {
-      const token = authHeader.split(' ')[1];
+    const { token } = tokenFrom(req);
+    if (token) {
       const decoded = jwt.verify(token, JWT_SECRET, { algorithms: ['HS256'] });
       const user = await prisma.user.findUnique({
         where: { id: decoded.id },
@@ -389,14 +463,13 @@ app.post('/api/auth/register', authLimiter, async (req, res) => {
       },
     });
 
-    const token = signToken(newUser);
+    setSessionCookie(req, res, newUser);
 
     console.log(`👤 New user registered: ${newUser.name} (${newUser.email})`);
 
     res.status(201).json({
       success: true,
       message: 'Account registered successfully!',
-      token,
       user: newUser,
     });
   } catch (error) {
@@ -415,6 +488,12 @@ app.post('/api/auth/login', authLimiter, async (req, res) => {
       return res.status(400).json({ success: false, error: 'Please provide both email and password.' });
     }
 
+    const lockedMs = loginLockedFor(req.ip, email);
+    if (lockedMs > 0) {
+      res.set('Retry-After', String(Math.ceil(lockedMs / 1000)));
+      return res.status(429).json({ success: false, error: `Too many wrong passwords. Please wait ${Math.ceil(lockedMs / 60000)} minute${lockedMs > 60000 ? 's' : ''}, or use "Forgot password?".` });
+    }
+
     const user = await prisma.user.findUnique({
       where: { email },
     });
@@ -423,10 +502,14 @@ app.post('/api/auth/login', authLimiter, async (req, res) => {
     // as for a real one — otherwise timing would reveal which emails have accounts.
     const isMatch = await bcrypt.compare(password, user?.password || DUMMY_PASSWORD_HASH);
     if (!user || !isMatch) {
+      const ipFails = noteLoginFail(`ip:${req.ip}`);
+      noteLoginFail(`acct:${email}`);
+      // Growing pause after the second miss (1 s, 2 s, 3 s… up to 4 s) slows scripted guessing.
+      if (ipFails > 2) await sleep(Math.min(4000, (ipFails - 2) * 1000));
       return res.status(401).json({ success: false, error: 'Invalid email or password.' });
     }
-
-    const token = signToken(user);
+    loginFails.delete(`ip:${req.ip}`);
+    setSessionCookie(req, res, user);
 
     const userProfile = {
       id: user.id,
@@ -444,7 +527,6 @@ app.post('/api/auth/login', authLimiter, async (req, res) => {
     res.json({
       success: true,
       message: 'Logged in successfully',
-      token,
       user: userProfile,
     });
   } catch (error) {
@@ -473,10 +555,18 @@ app.get('/api/auth/me', authenticateUser, async (req, res) => {
       },
     });
 
+    // Signed in the old way (token kept by the page)? Move the login into the safe cookie.
+    if (req.authVia === 'header') setSessionCookie(req, res, { ...req.user });
     res.json({ success: true, user: userWithOrders });
   } catch (error) {
     { console.error(`${req.method} ${req.path} failed:`, error); res.status(500).json({ success: false, error: 'Something went wrong. Please try again.' }); }
   }
+});
+
+// POST /api/auth/logout — forget the login on this device
+app.post('/api/auth/logout', (req, res) => {
+  clearSessionCookie(req, res);
+  res.json({ success: true });
 });
 
 // PUT /api/auth/profile (Update personal profile)
@@ -528,7 +618,8 @@ app.put('/api/auth/password', authLimiter, authenticateUser, async (req, res) =>
       data: { password: await bcrypt.hash(String(newPassword), 10), tokenVersion: { increment: 1 }, resetTokenHash: null, resetTokenExpires: null },
     });
     // Other devices are signed out; this one gets a fresh login so the customer stays signed in.
-    res.json({ success: true, message: 'Password changed.', token: signToken(updated) });
+    setSessionCookie(req, res, updated);
+    res.json({ success: true, message: 'Password changed.' });
   } catch (error) {
     res.status(500).json({ success: false, error: 'Could not change the password.' });
   }
@@ -601,10 +692,10 @@ app.post('/api/auth/reset-password', resetLimiter, async (req, res) => {
       },
     });
     console.log(`🔑 Password reset completed for ${updated.email}`);
+    setSessionCookie(req, res, updated);
     res.json({
       success: true,
       message: 'Your password has been changed.',
-      token: signToken(updated),
       user: { id: updated.id, name: updated.name, email: updated.email, phone: updated.phone, role: updated.role, city: updated.city, address: updated.address, createdAt: updated.createdAt },
     });
   } catch (error) {
