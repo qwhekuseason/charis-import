@@ -146,6 +146,28 @@ const formatProduct = (p) => {
 // Render sits behind a proxy — trust it so req.ip is the visitor's real address.
 app.set('trust proxy', 1);
 
+// The visitor's real address, for rate limits and sign-in lockouts. On Render every request
+// arrives through Cloudflare, so req.ip is a Cloudflare edge address that changes from request to
+// request and is shared by many visitors. Cloudflare puts the real visitor address in
+// CF-Connecting-IP and overwrites any value a visitor sends, so it can't be faked. Off Render
+// (local tests), req.ip is used as before.
+const BEHIND_CLOUDFLARE = Boolean(process.env.RENDER) || process.env.TRUST_CF_CONNECTING_IP === 'true';
+const IP_PATTERN = /^[0-9a-f.:]{3,45}$/i;
+const clientIp = (req) => {
+  if (BEHIND_CLOUDFLARE) {
+    const cf = String(req.headers['cf-connecting-ip'] || '').trim();
+    if (IP_PATTERN.test(cf)) return cf;
+  }
+  return req.ip;
+};
+
+// One-line security events (JSON) for the Render logs: failed sign-ins, lockouts, blocked requests.
+// Emails are masked, and no passwords, tokens or full addresses are written.
+const maskEmail = (email) => String(email || '').replace(/^(.)(.*)(@.*)$/, (_, a, b, c) => `${a}${'*'.repeat(Math.min(b.length, 6))}${c}`);
+const securityLog = (event, req, extra = {}) => {
+  console.warn(JSON.stringify({ security: event, at: new Date().toISOString(), ip: clientIp(req), path: req.path, ...extra }));
+};
+
 // Simple in-memory limiter: blocks repeated guessing of passwords and order codes.
 const rateLimit = ({ windowMs, max, message }) => {
   const hits = new Map();
@@ -155,13 +177,15 @@ const rateLimit = ({ windowMs, max, message }) => {
   }, windowMs).unref();
   return (req, res, next) => {
     const now = Date.now();
-    const entry = hits.get(req.ip);
+    const key = clientIp(req);
+    const entry = hits.get(key);
     if (!entry || entry.resetAt <= now) {
-      hits.set(req.ip, { count: 1, resetAt: now + windowMs });
+      hits.set(key, { count: 1, resetAt: now + windowMs });
       return next();
     }
     entry.count += 1;
     if (entry.count > max) {
+      if (entry.count === max + 1) securityLog('rate_limited', req);
       res.set('Retry-After', String(Math.ceil((entry.resetAt - now) / 1000)));
       return res.status(429).json({ success: false, error: message });
     }
@@ -253,6 +277,7 @@ app.use((req, res, next) => {
   if (['GET', 'HEAD', 'OPTIONS'].includes(req.method)) return next();
   const origin = req.get('origin');
   if (origin && !originAllowed(req, origin)) {
+    securityLog('cross_site_blocked', req, { origin: String(origin).slice(0, 100), method: req.method });
     return res.status(403).json({ success: false, error: 'Requests from other websites are not allowed.' });
   }
   next();
@@ -369,6 +394,7 @@ const optionalAuth = async (req, res, next) => {
 
 const requireAdmin = (req, res, next) => {
   if (!req.user || req.user.role !== 'ADMIN') {
+    securityLog('admin_denied', req, { user: req.user?.id || null });
     return res.status(403).json({ success: false, error: 'Admin privileges required.' });
   }
   next();
@@ -465,7 +491,7 @@ app.post('/api/auth/register', authLimiter, async (req, res) => {
 
     setSessionCookie(req, res, newUser);
 
-    console.log(`👤 New user registered: ${newUser.name} (${newUser.email})`);
+    console.log(`👤 New user registered: ${maskEmail(newUser.email)}`);
 
     res.status(201).json({
       success: true,
@@ -488,8 +514,10 @@ app.post('/api/auth/login', authLimiter, async (req, res) => {
       return res.status(400).json({ success: false, error: 'Please provide both email and password.' });
     }
 
-    const lockedMs = loginLockedFor(req.ip, email);
+    const ip = clientIp(req);
+    const lockedMs = loginLockedFor(ip, email);
     if (lockedMs > 0) {
+      securityLog('login_locked', req, { account: maskEmail(email) });
       res.set('Retry-After', String(Math.ceil(lockedMs / 1000)));
       return res.status(429).json({ success: false, error: `Too many wrong passwords. Please wait ${Math.ceil(lockedMs / 60000)} minute${lockedMs > 60000 ? 's' : ''}, or use "Forgot password?".` });
     }
@@ -502,13 +530,14 @@ app.post('/api/auth/login', authLimiter, async (req, res) => {
     // as for a real one — otherwise timing would reveal which emails have accounts.
     const isMatch = await bcrypt.compare(password, user?.password || DUMMY_PASSWORD_HASH);
     if (!user || !isMatch) {
-      const ipFails = noteLoginFail(`ip:${req.ip}`);
-      noteLoginFail(`acct:${email}`);
+      const ipFails = noteLoginFail(`ip:${ip}`);
+      const accountFails = noteLoginFail(`acct:${email}`);
+      securityLog('login_failed', req, { account: maskEmail(email), ipFails, accountFails });
       // Growing pause after the second miss (1 s, 2 s, 3 s… up to 4 s) slows scripted guessing.
       if (ipFails > 2) await sleep(Math.min(4000, (ipFails - 2) * 1000));
       return res.status(401).json({ success: false, error: 'Invalid email or password.' });
     }
-    loginFails.delete(`ip:${req.ip}`);
+    loginFails.delete(`ip:${ip}`);
     setSessionCookie(req, res, user);
 
     const userProfile = {
@@ -659,7 +688,7 @@ app.post('/api/auth/forgot-password', forgotLimiter, async (req, res) => {
       // Sent in the background: the customer gets an answer straight away, and the reply takes
       // the same time whether or not the account exists.
       emailPasswordReset(user, passwordResetUrl(token))
-        .then((sent) => console.log(`🔑 Password reset requested for ${email}${sent ? ' — email sent' : ' — email FAILED to send (see "Email failed" above)'}`))
+        .then((sent) => console.log(`🔑 Password reset requested for ${maskEmail(email)}${sent ? ' — email sent' : ' — email FAILED to send (see "Email failed" above)'}`))
         .catch(() => {});
     }
     // Same answer either way, so this form can't be used to find out who has an account.
@@ -691,7 +720,7 @@ app.post('/api/auth/reset-password', resetLimiter, async (req, res) => {
         tokenVersion: { increment: 1 }, // signs out every other device
       },
     });
-    console.log(`🔑 Password reset completed for ${updated.email}`);
+    console.log(`🔑 Password reset completed for ${maskEmail(updated.email)}`);
     setSessionCookie(req, res, updated);
     res.json({
       success: true,
@@ -1761,6 +1790,12 @@ app.post('/api/orders', orderLimiter, optionalAuth, async (req, res) => {
     }
 
     const order = await prisma.$transaction(async (tx) => {
+      // Count this use of the promo code in the same step as checking its limit, so two orders
+      // placed at the same moment can't both take the last use.
+      if (promo?.valid && !useWelcome) {
+        const claimed = await tx.$executeRaw`UPDATE "Discount" SET "usedCount" = "usedCount" + 1 WHERE "code" = ${promo.code} AND ("usageLimit" IS NULL OR "usedCount" < "usageLimit")`;
+        if (claimed === 0) throw Object.assign(new Error(`Promo code ${promo.code} has just been used up. Please remove it and try again.`), { status: 409 });
+      }
       if (creditUsed > 0) {
         // Only deduct if the balance is still there (protects against two orders at once).
         const { count } = await tx.user.updateMany({
@@ -1803,13 +1838,6 @@ app.post('/api/orders', orderLimiter, optionalAuth, async (req, res) => {
     });
 
     console.log(`[Order] New order placed: ${order.orderCode} by ${customerName} (GH₵${total.toFixed(2)})`);
-
-    if (promo?.valid && !useWelcome) {
-      prisma.discount.update({
-        where: { code: promo.code },
-        data: { usedCount: { increment: 1 } }
-      }).catch(() => {});
-    }
 
     res.status(201).json({
       success: true,
@@ -2423,11 +2451,12 @@ app.get('/api/reviews', async (req, res) => {
     const reviews = await prisma.review.findMany({
       where,
       orderBy: { createdAt: 'desc' },
-      include: {
-        product: {
-          select: { id: true, name: true, slug: true }
-        }
-      }
+      // Only what the shop shows — not who wrote it internally (userId).
+      select: {
+        id: true, productId: true, userName: true, userCity: true, rating: true, title: true,
+        comment: true, verified: true, helpfulCount: true, createdAt: true,
+        product: { select: { id: true, name: true, slug: true } },
+      },
     });
     res.json({ success: true, count: reviews.length, data: reviews });
   } catch (error) {
