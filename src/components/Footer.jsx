@@ -62,7 +62,7 @@ export const Footer = () => {
 
           {columns.map((col) => (
             <nav key={col.title} aria-label={col.title}>
-              <h4 className="site-footer-heading">{col.title}</h4>
+              <h2 className="site-footer-heading">{col.title}</h2>
               <ul className="site-footer-links">
                 {col.links.map((link) => (
                   <li key={link.label}>

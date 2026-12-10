@@ -193,13 +193,21 @@ export async function getCategories() {
 /**
  * Place a new checkout order into PostgreSQL
  */
-export async function createOrder(orderPayload) {
+// `idempotencyKey` makes "Place order" safe to send twice: the server creates one order per key
+// and answers repeats with that same order.
+export async function createOrder(orderPayload, { idempotencyKey } = {}) {
   try {
-    const res = await fetch(`${API_BASE}/orders`, {
+    const send = () => fetch(`${API_BASE}/orders`, {
       method: 'POST',
-      headers: getAuthHeaders(),
+      headers: { ...getAuthHeaders(), ...(idempotencyKey && { 'Idempotency-Key': idempotencyKey }) },
       body: JSON.stringify(orderPayload),
     });
+    let res = await send();
+    // The first attempt is still being processed (e.g. a double tap): wait and ask again once.
+    if (res.status === 409 && idempotencyKey && res.headers.get('Retry-After')) {
+      await new Promise((resolve) => setTimeout(resolve, 2000));
+      res = await send();
+    }
     if (!res.ok) {
       const err = await readJson(res);
       throw new Error(err.error || 'Failed to place order');

@@ -56,7 +56,8 @@ export const ImportTipsPage = () => {
           <p>Everything you need to know before you order from overseas with CHARI — in a few steps.</p>
         </header>
 
-        <section aria-label="Steps">
+        <section aria-labelledby="ip-steps-title">
+          <h2 id="ip-steps-title" className="sr-only">Steps</h2>
           <div className="ip-switch" role="tablist" aria-label="How are you buying?">
             <button type="button" role="tab" aria-selected={path === 'shop'} className={path === 'shop' ? 'is-active' : ''} onClick={() => setPath('shop')}>
               <ShoppingBag size={16} /> Buying from our shop

@@ -32,6 +32,9 @@ model Product {
   reviews       Review[]
   createdAt     DateTime  @default(now())
   updatedAt     DateTime  @updatedAt
+
+  @@index([category])
+  @@index([createdAt])
 }
 
 model Category {
@@ -111,6 +114,9 @@ model Order {
   user             User?    @relation(fields: [userId], references: [id])
   createdAt        DateTime @default(now())
   updatedAt        DateTime @updatedAt
+
+  @@index([userId])
+  @@index([createdAt])
 }
 
 model Inquiry {
@@ -175,6 +181,9 @@ model Review {
   verified     Boolean  @default(true)
   helpfulCount Int      @default(0)
   createdAt    DateTime @default(now())
+
+  @@index([productId])
+  @@index([userId])
 }
 
 // "Import from link": a product fetched from a supplier's page, waiting for the admin to check
@@ -196,6 +205,8 @@ model ProductDraft {
   options        Json?
   createdAt      DateTime @default(now())
   updatedAt      DateTime @updatedAt
+
+  @@index([createdAt])
 }
 
 // Business details and site text the admin can change without a developer
@@ -204,4 +215,17 @@ model StoreSetting {
   key       String   @id
   value     Json
   updatedAt DateTime @updatedAt
+}
+
+// "Place order" can be sent twice (a double tap, or a retry after a timeout on slow data).
+// The checkout sends a random Idempotency-Key; the first request's answer is kept here for a day
+// and replayed for repeats, so a customer never ends up with two orders.
+model IdempotencyRecord {
+  key         String   @id
+  requestHash String // the same key with a different order is refused
+  status      Int      @default(0) // 0 = still being processed, otherwise the HTTP status sent
+  response    Json?
+  createdAt   DateTime @default(now())
+
+  @@index([createdAt])
 }

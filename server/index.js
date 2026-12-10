@@ -54,6 +54,7 @@ const uploadToCloudinary = (buffer, folder = 'chari/products') => new Promise((r
     {
       folder,
       resource_type: 'image',
+      timeout: 60000, // never hang a request on a slow upload
       // Cap stored originals at 2000px so phone photos don't eat the free quota.
       transformation: [{ width: 2000, height: 2000, crop: 'limit' }],
     },
@@ -165,7 +166,7 @@ const clientIp = (req) => {
 // Emails are masked, and no passwords, tokens or full addresses are written.
 const maskEmail = (email) => String(email || '').replace(/^(.)(.*)(@.*)$/, (_, a, b, c) => `${a}${'*'.repeat(Math.min(b.length, 6))}${c}`);
 const securityLog = (event, req, extra = {}) => {
-  console.warn(JSON.stringify({ security: event, at: new Date().toISOString(), ip: clientIp(req), path: req.path, ...extra }));
+  console.warn(JSON.stringify({ security: event, at: new Date().toISOString(), request_id: req.id, ip: clientIp(req), path: req.path, ...extra }));
 };
 
 // Simple in-memory limiter: blocks repeated guessing of passwords and order codes.
@@ -258,6 +259,31 @@ app.use((req, res, next) => {
   next();
 });
 
+// Every request gets an id (sent back as X-Request-Id, and shown in error replies) and one JSON
+// log line when it finishes: method, path, status, time taken. Path only — query strings can hold
+// phone numbers (order tracking) that don't belong in logs.
+const REQUEST_ID = /^[A-Za-z0-9_-]{8,64}$/;
+app.use((req, res, next) => {
+  const incoming = String(req.get('x-request-id') || '');
+  req.id = REQUEST_ID.test(incoming) ? incoming : crypto.randomUUID();
+  res.set('X-Request-Id', req.id);
+  const started = process.hrtime.bigint();
+  res.on('finish', () => {
+    if (req.path === '/api/health/live') return; // Render pings this constantly
+    const entry = {
+      at: new Date().toISOString(),
+      level: res.statusCode >= 500 ? 'error' : res.statusCode >= 400 ? 'warn' : 'info',
+      request_id: req.id,
+      method: req.method,
+      path: req.path,
+      status: res.statusCode,
+      duration_ms: Number((process.hrtime.bigint() - started) / 1000000n),
+    };
+    console.log(JSON.stringify(entry));
+  });
+  next();
+});
+
 // Which websites may call this API from a browser: the shop itself (and its SITE_URL), plus any
 // extra addresses in ALLOWED_ORIGINS (comma-separated). Local development addresses only off Render.
 const isProduction = process.env.NODE_ENV === 'production' || Boolean(process.env.RENDER);
@@ -294,12 +320,6 @@ app.use('/uploads', express.static(uploadsDir, {
   },
 }));
 
-// Request logger
-app.use((req, res, next) => {
-  // Path only — query strings can hold phone numbers (order tracking) that don't belong in logs.
-  console.log(`[${new Date().toISOString()}] ${req.method} ${req.path}`);
-  next();
-});
 
 // ---------------------------------------------------------------------------
 // Auth Helper Middlewares
@@ -403,6 +423,26 @@ const requireAdmin = (req, res, next) => {
 // ---------------------------------------------------------------------------
 // Health check
 // ---------------------------------------------------------------------------
+// Liveness: the process is up. No database call, so a slow database never gets the app restarted.
+app.get('/api/health/live', (req, res) => res.json({ status: 'ok' }));
+
+// Readiness: the database answers within 3 s and the server isn't shutting down.
+let shuttingDown = false;
+const withTimeout = (promise, ms, label) => Promise.race([
+  promise,
+  new Promise((_, reject) => setTimeout(() => reject(new Error(`${label} timed out after ${ms} ms`)), ms).unref()),
+]);
+app.get('/api/health/ready', async (req, res) => {
+  if (shuttingDown) return res.status(503).json({ status: 'shutting_down' });
+  try {
+    await withTimeout(prisma.$queryRaw`SELECT 1`, 3000, 'Database check');
+    res.json({ status: 'ready' });
+  } catch (error) {
+    console.error('Readiness check failed:', error.message);
+    res.status(503).json({ status: 'not_ready' });
+  }
+});
+
 app.get('/api/health', async (req, res) => {
   try {
     const productCount = await prisma.product.count();
@@ -1686,7 +1726,61 @@ app.get('/api/referrals/me', authenticateUser, async (req, res) => {
   }
 });
 
-app.post('/api/orders', orderLimiter, optionalAuth, async (req, res) => {
+// One order per "Place order", however many times the request arrives (double tap, retry after a
+// timeout). The checkout sends a random Idempotency-Key. The first request reserves the key and
+// its answer is stored; a repeat with the same key and the same order gets that stored answer
+// back (Idempotent-Replayed: true) instead of creating a second order.
+const IDEMPOTENCY_KEY = /^[A-Za-z0-9_-]{16,100}$/;
+const IDEMPOTENCY_TTL_MS = 24 * 60 * 60 * 1000;
+const IDEMPOTENCY_STALE_MS = 2 * 60 * 1000; // a reservation left by a crash is given up after this
+setInterval(() => {
+  prisma.idempotencyRecord.deleteMany({ where: { createdAt: { lt: new Date(Date.now() - IDEMPOTENCY_TTL_MS) } } })
+    .catch((error) => console.error('Idempotency clean-up failed:', error.message));
+}, 60 * 60 * 1000).unref();
+
+const idempotentRequest = async (req, res, next) => {
+  const key = req.get('idempotency-key');
+  if (!key) return next(); // older checkouts still work, just without the protection
+  if (!IDEMPOTENCY_KEY.test(key)) {
+    return res.status(400).json({ success: false, error: 'The order key is not valid. Please refresh the page and try again.' });
+  }
+  const requestHash = crypto.createHash('sha256').update(JSON.stringify(req.body || {})).digest('hex');
+  try {
+    await prisma.idempotencyRecord.create({ data: { key, requestHash } });
+  } catch (error) {
+    if (error.code !== 'P2002') return next(error);
+    const existing = await prisma.idempotencyRecord.findUnique({ where: { key } });
+    if (existing && existing.requestHash !== requestHash) {
+      return res.status(422).json({ success: false, error: 'This checkout was already used for a different order. Please refresh the page and try again.' });
+    }
+    if (existing && existing.status) {
+      res.set('Idempotent-Replayed', 'true');
+      if (existing.response?.data?.orderCode) res.set('Location', `/api/orders/${existing.response.data.orderCode}`);
+      return res.status(existing.status).json(existing.response);
+    }
+    if (existing && Date.now() - new Date(existing.createdAt).getTime() < IDEMPOTENCY_STALE_MS) {
+      res.set('Retry-After', '2');
+      return res.status(409).json({ success: false, error: 'Your order is still being placed. Please wait a moment.' });
+    }
+    // Left over from a request that never finished (e.g. a restart): take it over.
+    await prisma.idempotencyRecord.upsert({ where: { key }, update: { requestHash, status: 0, response: null, createdAt: new Date() }, create: { key, requestHash } });
+  }
+  // Store the answer before sending it, so a repeat that arrives straight after gets the same answer.
+  const send = res.json.bind(res);
+  res.json = (body) => {
+    const status = res.statusCode;
+    const saved = status >= 200 && status < 300
+      ? prisma.idempotencyRecord.update({ where: { key }, data: { status, response: body } })
+      // Refused or failed: free the key so the customer can correct the order and try again.
+      : prisma.idempotencyRecord.delete({ where: { key } });
+    saved.catch((error) => console.error(`Idempotency record ${status < 300 ? 'save' : 'release'} failed:`, error.message))
+      .finally(() => send(body));
+    return res;
+  };
+  next();
+};
+
+app.post('/api/orders', orderLimiter, optionalAuth, idempotentRequest, async (req, res) => {
   try {
     const { deliveryMethod, deliveryMethodId, items } = req.body;
     // Plain, length-capped text only — anything else (objects, huge strings) would break the insert.
@@ -1837,9 +1931,9 @@ app.post('/api/orders', orderLimiter, optionalAuth, async (req, res) => {
       return created;
     });
 
-    console.log(`[Order] New order placed: ${order.orderCode} by ${customerName} (GH₵${total.toFixed(2)})`);
+    console.log(`[Order] New order placed: ${order.orderCode} (GH₵${total.toFixed(2)})`);
 
-    res.status(201).json({
+    res.status(201).location(`/api/orders/${order.orderCode}`).json({
       success: true,
       message: 'Order placed successfully',
       data: order,
@@ -2605,17 +2699,46 @@ if (fs.existsSync(distDir)) {
   });
 }
 
+// Unknown API addresses get a JSON 404 (not the shop page or Express's HTML).
+app.use('/api', (req, res) => {
+  res.status(404).json({ success: false, error: 'Not found.', request_id: req.id });
+});
+
 // Start server
 // Errors that reach here (e.g. a request body that isn't valid JSON) get a plain reply, never details.
 // eslint-disable-next-line no-unused-vars
 app.use((err, req, res, next) => {
   if (err?.type === 'entity.parse.failed') return res.status(400).json({ success: false, error: 'The request could not be read.' });
   if (err?.type === 'entity.too.large') return res.status(413).json({ success: false, error: 'The request is too large.' });
-  console.error(`${req.method} ${req.path} failed:`, err);
-  res.status(500).json({ success: false, error: 'Something went wrong. Please try again.' });
+  console.error(`${req.method} ${req.path} failed (request ${req.id}):`, err);
+  // The request id lets the team find this exact error in the logs; it reveals nothing else.
+  res.status(500).json({ success: false, error: 'Something went wrong. Please try again.', request_id: req.id });
 });
 
-app.listen(PORT, () => {
+const server = app.listen(PORT, () => {
   console.log(`🚀 CHARI server running on http://localhost:${PORT}`);
   console.log(`📦 Connected to Neon PostgreSQL Database with JWT Auth`);
 });
+
+// Render sends SIGTERM before replacing the server on each deploy. Stop taking new requests,
+// report "not ready", let requests already in progress finish (up to 10 s), then close the
+// database connection cleanly.
+const shutdown = (signal) => {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  console.log(`${signal} received — finishing requests in progress, then stopping.`);
+  const force = setTimeout(() => {
+    console.error('Requests still running after 10 s — stopping anyway.');
+    process.exit(1);
+  }, 10000);
+  force.unref();
+  server.close(async () => {
+    try { await prisma.$disconnect(); } catch (error) { console.error('Database disconnect failed:', error.message); }
+    clearTimeout(force);
+    console.log('Stopped cleanly.');
+    process.exit(0);
+  });
+  server.closeIdleConnections?.();
+};
+process.on('SIGTERM', () => shutdown('SIGTERM'));
+process.on('SIGINT', () => shutdown('SIGINT'));

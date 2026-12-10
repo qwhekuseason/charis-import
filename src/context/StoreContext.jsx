@@ -640,7 +640,7 @@ export const StoreProvider = ({ children }) => {
         notes: newOrder.deliveryNotes || newOrder.notes || null,
         couponCode: newOrder.couponCode || newOrder.promoCode || null,
         useCredit: Boolean(newOrder.useCredit),
-      });
+      }, { idempotencyKey: newOrder.idempotencyKey });
       if (user) refreshReferrals(); // balance / welcome discount may have changed
 
       if (res && res.data) {
