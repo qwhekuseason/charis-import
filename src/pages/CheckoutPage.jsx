@@ -124,7 +124,9 @@ export const CheckoutPage = () => {
   const [validatingPromo, setValidatingPromo] = useState(false);
 
   // Generate unique transaction idempotency key per checkout attempt
-  const [idempotencyKey] = useState(() => `idemp_gh_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`);
+  // One random key per order attempt: retries of the same "Place order" can't create a second order.
+  const newOrderKey = () => (window.crypto?.randomUUID ? window.crypto.randomUUID() : `ord_${Date.now()}_${Math.random().toString(36).slice(2, 12)}`).replace(/[^A-Za-z0-9_-]/g, '');
+  const [idempotencyKey, setIdempotencyKey] = useState(newOrderKey);
 
   // Volumetric Freight Calculation based on cart items
   const totalItemsCount = cart.reduce((sum, item) => sum + item.quantity, 0);
@@ -236,7 +238,7 @@ export const CheckoutPage = () => {
       <div className="section">
         <div className="container co-empty">
           <div className="co-empty-icon"><ShoppingBag size={34} /></div>
-          <h2>Your cart is empty</h2>
+          <h1>Your cart is empty</h1>
           <p>Add some products to your cart first.</p>
           <button className="btn btn-primary" onClick={() => navigate('shop')}>
             Browse products <ArrowRight size={16} />
@@ -332,6 +334,7 @@ export const CheckoutPage = () => {
       const confirmedOrder = savedOrder || newOrder;
 
       setPlacedOrderDetails(confirmedOrder);
+      setIdempotencyKey(newOrderKey()); // the next order gets its own key
       clearCart();
       goToStep(3);
 

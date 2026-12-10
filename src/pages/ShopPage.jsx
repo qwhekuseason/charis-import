@@ -227,7 +227,7 @@ export const ShopPage = () => {
             </div>
 
             <div className="shop-filter-group">
-              <h4 className="shop-filter-label">Category</h4>
+              <h2 className="shop-filter-label">Category</h2>
               <div className="shop-category-list">
                 <button
                   type="button"
@@ -255,7 +255,7 @@ export const ShopPage = () => {
             </div>
 
             <div className="shop-filter-group">
-              <h4 className="shop-filter-label">Price</h4>
+              <h2 className="shop-filter-label">Price</h2>
               <div className="shop-price-bands">
                 {PRICE_BANDS.map((band) => (
                   <button
@@ -283,7 +283,7 @@ export const ShopPage = () => {
             </div>
 
             <div className="shop-filter-group shop-filter-sort">
-              <h4 className="shop-filter-label">Sort by</h4>
+              <h2 className="shop-filter-label">Sort by</h2>
               <div className="shop-price-bands">
                 {SORTS.map(([id, text]) => (
                   <button key={id} type="button" className={`shop-band ${sortBy === id ? 'is-active' : ''}`} aria-pressed={sortBy === id} onClick={() => setSortBy(id)}>
@@ -370,13 +370,13 @@ export const ShopPage = () => {
               </div>
             ) : filteredProducts.length === 0 ? (
               <div className="shop-empty">
-                <h3>
+                <h2>
                   {query
                     ? `No results for “${query}”`
                     : selectedCategory !== 'all' && countFor(selectedCategory) === 0
                     ? `${selectedCategoryName || 'This category'} is coming soon`
                     : 'No products match these filters'}
-                </h3>
+                </h2>
                 <p>
                   {query
                     ? 'We can probably still get it for you. Send us the name, a link or a photo and we’ll reply with a price.'
@@ -401,6 +401,7 @@ export const ShopPage = () => {
               </div>
             ) : (
               <>
+                <h2 className="sr-only">Products</h2>
                 <div className="products-grid">
                   {shown.map((product) => (
                     <ProductCard key={product.id} product={product} />
